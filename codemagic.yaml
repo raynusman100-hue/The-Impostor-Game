@@ -96,7 +96,7 @@ workflows:
       vars:
         APP_STORE_APPLE_ID: "6761785137"
       node: 20
-      xcode: 26.3
+      xcode: 27.2
       cocoapods: default
     triggering:
       events:
@@ -122,7 +122,16 @@ workflows:
           '
           echo "TestFlight build number: $NEXT"
       - name: Generate the iOS project
-        script: npx expo prebuild --platform ios --clean --no-install
+        script: |
+          set -e
+          # iOS 27 stops Xcode 27 builds at launch without the scene life cycle.
+          node -e '
+            const fs = require("fs");
+            const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            app.expo.plugins.push("./plugins/with-scene-lifecycle");
+            fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
+          '
+          npx expo prebuild --platform ios --clean --no-install
       - name: Allow Swift pods to import Google pods
         script: |
           # AppCheckCore (pulled in by Google Sign-In) is a Swift pod and needs
@@ -135,6 +144,28 @@ workflows:
             const before = fs.readFileSync(file, "utf8");
             const after = before.replace(/^(\s*use_expo_modules!.*)$/m, "$1\n" + lines);
             if (after === before) throw new Error("use_expo_modules! not found in Podfile");
+            fs.writeFileSync(file, after);
+          '
+      - name: Raise pods to the minimum iOS version
+        script: |
+          # Xcode 27 refuses pods that target iOS versions below 15.
+          node -e '
+            const fs = require("fs");
+            const file = "ios/Podfile";
+            const hook = [
+              "",
+              "    installer.pods_project.targets.each do |target|",
+              "      target.build_configurations.each do |config|",
+              "        version = config.build_settings[\x27IPHONEOS_DEPLOYMENT_TARGET\x27]",
+              "        if version && Gem::Version.new(version) < Gem::Version.new(\x2715.1\x27)",
+              "          config.build_settings[\x27IPHONEOS_DEPLOYMENT_TARGET\x27] = \x2715.1\x27",
+              "        end",
+              "      end",
+              "    end",
+            ].join("\n");
+            const before = fs.readFileSync(file, "utf8");
+            const after = before.replace(/(react_native_post_install\([\s\S]*?\n    \))/, (m) => m + hook);
+            if (after === before) throw new Error("react_native_post_install not found in Podfile");
             fs.writeFileSync(file, after);
           '
       - name: Install CocoaPods
