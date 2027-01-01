@@ -123,6 +123,20 @@ workflows:
           echo "TestFlight build number: $NEXT"
       - name: Generate the iOS project
         script: npx expo prebuild --platform ios --clean --no-install
+      - name: Allow Swift pods to import Google pods
+        script: |
+          # AppCheckCore (pulled in by Google Sign-In) is a Swift pod and needs
+          # module maps from these two when pods are static libraries.
+          node -e '
+            const fs = require("fs");
+            const file = "ios/Podfile";
+            const pods = ["GoogleUtilities", "RecaptchaInterop"];
+            const lines = pods.map((p) => "  pod \x27" + p + "\x27, :modular_headers => true").join("\n");
+            const before = fs.readFileSync(file, "utf8");
+            const after = before.replace(/^(\s*use_expo_modules!.*)$/m, "$1\n" + lines);
+            if (after === before) throw new Error("use_expo_modules! not found in Podfile");
+            fs.writeFileSync(file, after);
+          '
       - name: Install CocoaPods
         script: cd ios && pod install
       - name: Apply signing (internal testing only)
