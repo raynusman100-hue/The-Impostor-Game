@@ -170,6 +170,22 @@ workflows:
           '
       - name: Install CocoaPods
         script: cd ios && pod install
+      - name: Fix RevenueCat for Xcode 27
+        script: |
+          # Same change as RevenueCat/purchases-ios#6949 (in iOS SDK 5.78.0): move
+          # this initializer into the struct. Remove after react-native-purchases 10.2.3+.
+          node -e '
+            const fs = require("fs");
+            const file = "ios/Pods/RevenueCat/Sources/Paywalls/PaywallColor.swift";
+            const init = /\n    \/\/\/ "Designated" initializer\n    private init\(stringRepresentation: String, underlyingColor: \(any Sendable\)\?\) \{\n[\s\S]*?\n    \}\n/;
+            const field = "    fileprivate var _underlyingColor: (any Sendable)?\n";
+            const before = fs.readFileSync(file, "utf8");
+            const block = before.match(init);
+            if (!block || !before.includes(field)) throw new Error("PaywallColor.swift changed; is this fix still needed?");
+            const after = before.replace(init, "").replace(field, () => field + block[0]);
+            fs.chmodSync(file, 0o644);
+            fs.writeFileSync(file, after);
+          '
       - name: Apply signing (internal testing only)
         script: |
           xcode-project use-profiles \
@@ -180,7 +196,11 @@ workflows:
           WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
           xcode-project build-ipa \
             --workspace "$WORKSPACE" \
-            --scheme "$(basename "$WORKSPACE" .xcworkspace)"
+            --scheme "$(basename "$WORKSPACE" .xcworkspace)" || {
+              echo "Compiler errors:"
+              grep -hE "error: " /tmp/xcodebuild_logs/*.log | sort -u | cut -c1-400 | head -40
+              exit 1
+            }
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
