@@ -79,3 +79,67 @@ workflows:
         notify:
           success: true
           failure: true
+
+  # iOS -> TestFlight internal testing. Runs on every push to the
+  # ios-testflight branch. Signing files and the "Codemagic imposter" API key
+  # live in the Codemagic account that owns the Apple app, never in this repo.
+  ios-testflight:
+    name: iOS TestFlight (internal testing)
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: Codemagic imposter
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.rayn100.impostor
+      vars:
+        APP_STORE_APPLE_ID: "6761785137"
+      node: 20
+      xcode: 26.3
+      cocoapods: default
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'ios-testflight'
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Install dependencies
+        script: npm ci
+      - name: Set the next build number
+        script: |
+          set -e
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID")
+          export NEXT=$((LATEST + 1))
+          node -e '
+            const fs = require("fs");
+            const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            app.expo.ios.buildNumber = process.env.NEXT;
+            fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
+          '
+          echo "TestFlight build number: $NEXT"
+      - name: Generate the iOS project
+        script: npx expo prebuild --platform ios --clean --no-install
+      - name: Install CocoaPods
+        script: cd ios && pod install
+      - name: Apply signing (internal testing only)
+        script: |
+          xcode-project use-profiles \
+            --custom-export-options='{"testFlightInternalTestingOnly": true}'
+      - name: Build the IPA
+        script: |
+          set -e
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          xcode-project build-ipa \
+            --workspace "$WORKSPACE" \
+            --scheme "$(basename "$WORKSPACE" .xcworkspace)"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      # Upload only: the internal group picks up new builds automatically.
+      app_store_connect:
+        auth: integration
